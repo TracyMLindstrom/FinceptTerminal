@@ -11,7 +11,7 @@ Modules:
                   (the Strategy that trades the catalogue signals), FinceptBroker hooks (slippage on
                   every fill, borrow, fill-price stops, fill log), FinceptBacktest, custom code sandbox
 - btp_evaluate:   module-level evaluate() for base.robustness (spawn-pool safe)
-- btp_strategies: the 27 catalogue strategies (vectorised causal signals) and their specs
+- btp_strategies: the 28 catalogue strategies (vectorised causal signals) and their specs
 - btp_indicators: the indicator table of get_indicators / calculate_indicator
 
 The provider is intentionally not re-exported here (avoids a RuntimeWarning when

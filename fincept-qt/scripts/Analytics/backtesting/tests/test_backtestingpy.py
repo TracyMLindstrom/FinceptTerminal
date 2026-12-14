@@ -316,14 +316,14 @@ def test_no_lookahead_and_every_strategy_runs_and_differs(frames):
         assert sum(t['pnl'] for t in ta) == pytest.approx(a.equity[-1] - a.equity[0], abs=1e-6), c['type']
         finals[c['type']] = round(float(a.equity[-1]), 6)
     assert len(set(finals.values())) == len(finals), finals             # no strategy returns another's result
-    assert len(ST.CATALOG) == 27 and 'buy_and_hold' in finals
+    assert len(ST.CATALOG) == 28 and 'buy_and_hold' in finals
 
 
 def test_catalogue_specs_complete():
     env = call('get_strategies', {})
     cat = env['data']
-    assert isinstance(cat, list) and len(cat) == 27
-    assert env['total'] == 27 and env['supported'] == 27 and env['runnableHere'] == 27
+    assert isinstance(cat, list) and len(cat) == 28
+    assert env['total'] == 28 and env['supported'] == 28 and env['runnableHere'] == 28
     for s in cat:
         assert s['id'] == s['type'] and s['name'] and s['category'] and s['description']
         assert s['supported'] is True and s['runnable'] is True and s['reason'] is None

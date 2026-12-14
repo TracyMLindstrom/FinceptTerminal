@@ -1,5 +1,5 @@
 """
-Strategy library of the Backtesting.py engine: the 27 catalogue strategies (signal builders and
+Strategy library of the Backtesting.py engine: the 28 catalogue strategies (signal builders and
 their specs). Nothing here imports the backtesting library (get_strategies stays cheap); the
 backtesting.py Strategy class that executes the signals is btp_executor.SignalExecutor.
 
@@ -64,6 +64,19 @@ loss over the period - not Wilder's smoothed RSI the vectorbt engine uses)
   mfi                money flow index < oversold = enter, > overbought = exit.
   atr_trailing_stop  close above its SMA = enter (exit below it); a trailing stop multiplier x ATR
                      below the close is raised at every close (backtesting.py contingent SL order).
+  mtf_trend_pullback multi-timeframe trend pullback, built for M5 bars (H1 bias, M15 setup, M5
+                     confirmation). Higher timeframes are measured on the base bars, scaled by
+                     htfFactor (12 base bars = 1 H1 bar) and mtfFactor (3 = 1 M15 bar):
+                       H1 bias  bullish: close above the H1 EMA and the EMA higher than one H1 bar
+                                ago; bearish mirrored; anything else is neutral.
+                       M15 setup  price pulled back to the M15 EMA within the last setupLookback
+                                M15 bars and the close is back on the trend side of it.
+                       M5 confirm  close breaks the previous confirmPeriod-bar high (long) / low
+                                (short): a small break of structure in the trend's direction.
+                     bullish bias + setup + confirm = enter; the bearish mirror = exit (short when
+                     allowed); a neutral H1 bias = flat (the timeframes conflict, so wait). A
+                     protective stop atrStop x ATR sits behind each entry. Single target only: use
+                     the run's take-profit; partial TP1 / TP2 and break-even moves are not modelled.
 """
 
 from __future__ import annotations
@@ -560,6 +573,34 @@ def _atr_trailing_stop(ta, p):
     return _sig(_gt(ta.c, ma), _lt(ta.c, ma), tr=dist)
 
 
+def _mtf_trend_pullback(ta, p):
+    hf = _pos('htfFactor', _i(p, 'htfFactor', 12))
+    mf = _pos('mtfFactor', _i(p, 'mtfFactor', 3))
+    if mf > hf:
+        raise ValueError('mtf_trend_pullback needs mtfFactor <= htfFactor (M15 is below H1)')
+    h_ema = ta.ema(_pos('htfEma', _i(p, 'htfEma', 50)) * hf)
+    m_ema = ta.ema(_pos('mtfEma', _i(p, 'mtfEma', 20)) * mf)
+    look = _pos('setupLookback', _i(p, 'setupLookback', 4)) * mf
+    k = _pos('confirmPeriod', _i(p, 'confirmPeriod', 6))
+    h_prev = np.full(ta.n, np.nan)
+    if ta.n > hf:
+        h_prev[hf:] = h_ema[:-hf]
+    known = _valid(h_ema, h_prev)
+    bull = known & _gt(ta.c, h_ema) & _gt(h_ema, h_prev)
+    bear = known & _lt(ta.c, h_ema) & _lt(h_ema, h_prev)
+    with np.errstate(invalid='ignore'):
+        pull_long = np.asarray(rolling_min(ta.l, look) <= m_ema, dtype=bool) & _gt(ta.c, m_ema)
+        pull_short = np.asarray(rolling_max(ta.h, look) >= m_ema, dtype=bool) & _lt(ta.c, m_ema)
+    conf_long = _gt(ta.c, shift1(rolling_max(ta.h, k)))
+    conf_short = _lt(ta.c, shift1(rolling_min(ta.l, k)))
+    stop = _f(p, 'atrStop', 2.0)
+    sl = None
+    if stop > 0:
+        a = ta.atr(_pos('atrPeriod', _i(p, 'atrPeriod', 14)))
+        sl = np.where(np.isfinite(a) & (a > 0), stop * a, np.nan)
+    return _sig(bull & pull_long & conf_long, bear & pull_short & conf_short, f=known & ~bull & ~bear, sl=sl)
+
+
 BUILDERS: Dict[str, Callable[[TA, Dict[str, Any]], Signals]] = {
     'buy_and_hold': _buy_and_hold, 'sma_crossover': _sma_crossover, 'ema_crossover': _ema_crossover,
     'macd': _macd, 'macd_zero_cross': _macd_zero_cross, 'adx_trend': _adx_trend,
@@ -569,6 +610,7 @@ BUILDERS: Dict[str, Callable[[TA, Dict[str, Any]], Signals]] = {
     'dual_momentum': _dual_momentum, 'cci': _cci, 'breakout': _breakout, 'volatility_breakout': _volatility_breakout,
     'rsi_macd': _rsi_macd, 'macd_adx': _macd_adx, 'bollinger_rsi': _bollinger_rsi, 'obv_trend': _obv_trend,
     'mfi': _mfi, 'atr_trailing_stop': _atr_trailing_stop,
+    'mtf_trend_pullback': _mtf_trend_pullback,
 }
 ALIASES = {'buy_hold': 'buy_and_hold', 'buyandhold': 'buy_and_hold', 'sma': 'sma_crossover',
            'ema': 'ema_crossover', 'macd_crossover': 'macd', 'donchian_breakout': 'breakout',
@@ -627,6 +669,9 @@ def default_warmup(strategy_id: str, params: Dict[str, Any]) -> int:
         base = _i(p, 'period', 20) + _i(p, 'lookback', 20)
     if strategy_id == 'atr_trailing_stop':
         base = max(_i(p, 'maPeriod', 20), _i(p, 'atrPeriod', 14))
+    if strategy_id == 'mtf_trend_pullback':
+        hf, mf = _i(p, 'htfFactor', 12), _i(p, 'mtfFactor', 3)
+        base = max(_i(p, 'htfEma', 50) * hf + hf, _i(p, 'mtfEma', 20) * mf, _i(p, 'atrPeriod', 14))
     return int(base)
 
 
@@ -772,6 +817,19 @@ CATALOG: List[Dict[str, Any]] = [
      'parameters': [_p('atrPeriod', 'ATR Period', 14, 5, 50),
                     _p('multiplier', 'Multiplier', 3.0, 0.5, 6.0, 0.1, 'float'),
                     _p('maPeriod', 'MA Period', 20, 5, 200)]},
+    {'type': 'mtf_trend_pullback', 'name': 'Multi-Timeframe Trend Pullback', 'category': 'Multi-Indicator',
+     'description': 'Built for 5-minute bars: trade with the H1 trend (close and slope vs the H1 EMA) after an M15 '
+                    'pullback to its EMA, entering on an M5 break of the recent high (long) or low (short). A '
+                    'neutral H1 bias closes positions (timeframes conflict, so wait). Protective stop atrStop x ATR. '
+                    'The factors say how many base bars make one M15 / H1 bar (3 / 12 on 5-minute data).',
+     'parameters': [_p('htfFactor', 'H1 Factor (base bars per H1 bar)', 12, 1, 48),
+                    _p('mtfFactor', 'M15 Factor (base bars per M15 bar)', 3, 1, 12),
+                    _p('htfEma', 'H1 EMA Period', 50, 5, 200), _p('mtfEma', 'M15 EMA Period', 20, 5, 100),
+                    _p('setupLookback', 'Pullback Lookback (M15 bars)', 4, 1, 20),
+                    _p('confirmPeriod', 'M5 Break Period (base bars)', 6, 2, 50),
+                    _p('atrPeriod', 'ATR Period', 14, 5, 50),
+                    _p('atrStop', 'ATR Stop Multiple', 2.0, 0.5, 6.0, 0.1, 'float')],
+     'constraints': [{'lt': ['mtfFactor', 'htfFactor'], 'message': 'The M15 factor must be below the H1 factor.'}]},
 ]
 _BY_ID = {c['type']: c for c in CATALOG}
 
